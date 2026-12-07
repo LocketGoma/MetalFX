@@ -11,18 +11,19 @@ class FMetalFXViewExtension;
 class FMetalFXUpscalerCore;
 class FMetalFXSpatialUpscalerCore;
 class FMetalFXTemporalUpscalerCore;
+#if PLATFORM_MAC && !UE_BUILD_SHIPPING
 class FMetalFXToggleTest;
-class FOutputDevice;
-struct IConsoleCommand;
+#endif
 
 class METALFX_API FMetalFXModule : public IModuleInterface
 {
 public:
 	virtual ~FMetalFXModule() override;
 
+	/** Access the loaded MetalFX runtime after the PostEngineInit loading phase. */
 	static FMetalFXModule& Get()
 	{
-		return FModuleManager::LoadModuleChecked<FMetalFXModule>(TEXT("MetalFX"));
+		return FModuleManager::GetModuleChecked<FMetalFXModule>(TEXT("MetalFX"));
 	}
 
 	/** IModuleInterface implementation */
@@ -37,34 +38,23 @@ public:
 	EMetalFXSupportReason QueryMetalFXSupport() const { return GetMetalFXSupportReason(); }
 	EMetalFXUpscalerType QueryMetalFXUpscalerType() const { return GetSupportedUpscalerType(); }
 
-	/** Returns the Core once the MetalFX runtime has been initialized. */
+	/** Returns the Core created after engine initialization on supported devices. */
 	FMetalFXUpscalerCore* GetMetalFXUpscaler() const;
 	FMetalFXTemporalUpscalerCore* GetMetalFXTemporalUpscaler();
 	FMetalFXSpatialUpscalerCore* GetMetalFXSpatialUpscaler();
 	EMetalFXUpscalerType GetSelectedUpscalerType() const { return SelectedUpscalerType; }
 	/** Game-thread eligibility before checking the current view family. */
-	EMetalFXUpscalerType GetEligibleUpscalerType() const { return EligibleUpscalerType; }
+	EMetalFXUpscalerType GetEligibleUpscalerType() const;
 
 	bool IsMetalFXSupported() const;
 	bool GetIsSupportedByRHI() const { return IsMetalFXSupported(); }
 
 private:
 	FMetalFXUpscalerCore* CreateMetalFXUpscaler(EMetalFXUpscalerType RequestedType);
-	void HandlePostRHIInitialized();
-	void InitializeMetalFXRuntimeOnce();
-	void HandleMetalFXInitializeCommand(const TArray<FString>& Args, FOutputDevice& Output);
-	void HandleMetalFXEnabledChanged(IConsoleVariable* Enabled);
-	void HandleMetalFXActivationSettingsChanged(IConsoleVariable*);
-	FDelegateHandle OnPostRHIInitialized;
-	FDelegateHandle OnMetalFXEnabledChanged;
-	FDelegateHandle OnMetalFXUpscalerModeChanged;
-	FDelegateHandle OnMetalFXEnableInEditorChanged;
-	IConsoleCommand* InitializeConsoleCommands[2] = {};
+
 #if PLATFORM_MAC && !UE_BUILD_SHIPPING
 	TUniquePtr<FMetalFXToggleTest> ToggleTest;
 #endif
-	bool bRuntimeInitializationAttempted = false;
-	EMetalFXUpscalerType EligibleUpscalerType = EMetalFXUpscalerType::None;
 
 	// The module is the sole Core owner. Adapters keep non-owning typed pointers.
 	TUniquePtr<FMetalFXUpscalerCore> MetalFXUpscaler;

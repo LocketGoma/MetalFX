@@ -7,49 +7,14 @@
  * Do not copy proprietary DLSS implementation code into this file.
  */
 #include "MetalFXTemporalUpscalerCore.h"
-#include "DataDrivenShaderPlatformInfo.h"
-#include "GlobalShader.h"
+#include "MetalFXShaders.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "SceneView.h"
 #include "SystemTextures.h"
 
-// Keep the shader type and its helpers private to this translation unit.
-// This avoids exposing implementation details or colliding with shader types and registration symbols declared in other source files.
 namespace
 {
-class FMetalFXVelocityCS : public FGlobalShader
-{
-public:
-	DECLARE_GLOBAL_SHADER(FMetalFXVelocityCS);
-	SHADER_USE_PARAMETER_STRUCT(FMetalFXVelocityCS, FGlobalShader);
-
-	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
-		SHADER_PARAMETER(FIntPoint, InputViewMin)
-		SHADER_PARAMETER(FIntPoint, InputViewSize)
-		SHADER_PARAMETER(uint32, bHasSceneVelocity)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, DepthTexture)
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, VelocityTexture)
-		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float2>, OutputVelocityTexture)
-	END_SHADER_PARAMETER_STRUCT()
-
-	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
-	{
-		return IsMetalPlatform(Parameters.Platform);
-	}
-	//(Apple에선 threadExecutionWidth) 값의 배수 권장 - 언리얼에서 대체로 8x 사용함.
-	static constexpr int32 ThreadGroupSize = 8;
-
-	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
-	{
-		FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment);
-		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), ThreadGroupSize);
-	}
-};
-
-IMPLEMENT_GLOBAL_SHADER(FMetalFXVelocityCS, "/Plugin/MetalFX/Private/MetalFXVelocity.usf", "MainCS", SF_Compute);
-
 static bool HasUsableSceneVelocity(FRDGTextureRef VelocityTexture, FIntRect InputViewRect)
 {
 	if (!VelocityTexture || VelocityTexture->Desc.Extent == FIntPoint(1, 1))
@@ -86,6 +51,8 @@ FRDGTextureRef FMetalFXTemporalUpscalerCore::PrepareVelocityTexture(FRDGBuilder&
 
 FRDGTextureRef FMetalFXTemporalUpscalerCore::GenerateVelocityTexturePass(FRDGBuilder& GraphBuilder, const FSceneView& View, FRDGTextureRef InSceneDepthTexture, FRDGTextureRef InVelocityTexture, FIntPoint InputTextureExtent, FIntRect InputViewRect)
 {
+	using MetalFXShaders::FMetalFXVelocityCS;
+
 	const bool bHasSceneVelocity = HasUsableSceneVelocity(InVelocityTexture, InputViewRect);
 	FRDGTextureRef VelocityTexture = bHasSceneVelocity ? InVelocityTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
 
