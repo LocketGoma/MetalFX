@@ -25,7 +25,7 @@ public class MetalFX : ModuleRules
 				"SlateCore",
 				"RHI",
 				"RHICore",
-				"Projects"
+				"MetalFXShaders"
 			});
 
 		string UpscalerPrivatePath = Path.Combine(ModuleDirectory, "Upscaler");

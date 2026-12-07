@@ -14,12 +14,17 @@
 	"IsBetaVersion": true,
 	"IsExperimentalVersion": true,
 	"Installed": true,
-	"BlacklistTargets": [ "Server" ],	
+	"BlacklistTargets": [ "Server" ],
 	"Modules": [
+		{
+			"Name": "MetalFXShaders",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit"
+		},
 		{
 			"Name": "MetalFX",
 			"Type": "Runtime",
-			"LoadingPhase": "PostConfigInit"
+			"LoadingPhase": "PostEngineInit"
 		}
 	]
 }

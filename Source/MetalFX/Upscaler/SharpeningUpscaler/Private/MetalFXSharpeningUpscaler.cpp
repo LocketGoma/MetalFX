@@ -1,8 +1,7 @@
 #include "MetalFXSharpeningUpscaler.h"
 
-#include "DataDrivenShaderPlatformInfo.h"
-#include "GlobalShader.h"
 #include "MetalFXSettings.h"
+#include "MetalFXShaders.h"
 #include "PixelShaderUtils.h"
 #include "ScenePrivate.h"
 
@@ -10,28 +9,7 @@ DECLARE_GPU_STAT(MetalFXRCAS);
 
 namespace MetalFXSharpening
 {
-class FRCASPixelShader : public FGlobalShader
-{
-public:
-	DECLARE_GLOBAL_SHADER(FRCASPixelShader);
-	SHADER_USE_PARAMETER_STRUCT(FRCASPixelShader, FGlobalShader);
-
-	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
-		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, InputTexture)
-		SHADER_PARAMETER(FIntPoint, InputViewMin)
-		SHADER_PARAMETER(FIntPoint, InputViewMax)
-		SHADER_PARAMETER(FIntPoint, OutputViewMin)
-		SHADER_PARAMETER(float, Sharpness)
-		RENDER_TARGET_BINDING_SLOTS()
-	END_SHADER_PARAMETER_STRUCT()
-
-	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
-	{
-		return IsMetalPlatform(Parameters.Platform);
-	}
-};
-
-IMPLEMENT_GLOBAL_SHADER(FRCASPixelShader, "/Plugin/MetalFX/Private/MetalFXRCAS.usf", "MainPS", SF_Pixel);
+using MetalFXShaders::FRCASPixelShader;
 
 static EUpscaleMethod GetSecondaryUpscaleMethod(const FViewInfo& View)
 {

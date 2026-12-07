@@ -71,7 +71,9 @@ Its purpose is to verify Unreal Engine and MetalFX SDK integration, required eng
   - [Installation and Application Overview](#installation-and-application-overview)
   - [MetalCPP Notes](#metalcpp-notes)
   - [Engine Source Modification Script](#engine-source-modification-script)
+  - [Initialization and Activation](#initialization-and-activation)
   - [Console Variables](#console-variables)
+    - [Utility Commands](#utility-commands)
     - [Quality Modes](#quality-modes)
     - [Temporal Input Geometry](#temporal-input-geometry)
   - [Current Implementation Scope](#current-implementation-scope)
@@ -89,7 +91,9 @@ Its purpose is to verify Unreal Engine and MetalFX SDK integration, required eng
   - [설치 및 적용 개요](#설치-및-적용-개요)
   - [MetalCPP 관련 주의 사항](#metalcpp-관련-주의-사항)
   - [엔진 소스 수정 스크립트](#엔진-소스-수정-스크립트)
+  - [초기화와 활성화](#초기화와-활성화)
   - [콘솔 변수](#콘솔-변수)
+    - [유틸리티 명령어](#유틸리티-명령어)
     - [품질 모드](#품질-모드)
     - [Temporal 입력 Geometry](#temporal-입력-geometry)
   - [현재 구현 범위](#현재-구현-범위)
@@ -227,6 +231,30 @@ It is recommended to review the changes before applying them.
 
 ---
 
+## Initialization and Activation
+
+`MetalFXShaders` loads at `PostConfigInit` and registers global shaders for rendering and cooking. `MetalFX` loads at `PostEngineInit`. It checks the active Metal RHI, reads the startup setting, and prepares the Core and view extension when initialization is allowed and the device is supported. The loading phases follow the [NVIDIA DLSS Unreal Engine plugin](https://developer.nvidia.com/rtx/dlss).
+
+The runtime initializes by default. To skip it, add the following to `Config/DefaultEngine.ini` and restart. The shader module remains available for cooking.
+
+```ini
+[ConsoleVariables]
+r.MetalFX.Runtime.Enabled=0
+```
+
+Set `r.MetalFX.Runtime.AllowCommandLine=1` in the same `[ConsoleVariables]` section to permit these launch flags on Metal RHI.
+
+| Launch flag | Startup effect |
+| --- | --- |
+| `-metalfxenable` | Allow runtime initialization for this launch. |
+| `-metalfxdisable` | Skip runtime initialization for this launch. |
+
+`r.MetalFX.Enable` defaults to `0` and controls upscaling during play. With a ready runtime, set it to `1` to activate MetalFX. The native GPU scaler is created when an eligible view first needs it.
+
+When upgrading, replace `r.MetalFX.Enabled` with `r.MetalFX.Enable` in INI files and console scripts. Startup initialization now replaces `r.MetalFX.Init`, `r.MetalFX.Initialize`, `r.MetalFX.InitializeOnStartup`, and `-MetalFXInitializeOnStartup`.
+
+C++ integrations can call `FMetalFXModule::Get().IsMetalFXSupported()` after the `PostEngineInit` loading phase.
+
 ## Console Variables
 
 MetalFX testing can be controlled with the following console variables:
@@ -236,8 +264,10 @@ MetalFX testing can be controlled with the following console variables:
 
 | Command | Parameters | Description |
 | --- | --- | --- |
-| `r.MetalFX.Enabled` | bool (0,1) | Enable / Disable MetalFX. |
-| `r.MetalFX.EnableInEditor` | bool (0,1) | Allow MetalFX activation in Play In Editor (PIE). `r.MetalFX.Enabled` must also be enabled. |
+| `r.MetalFX.Runtime.Enabled` | bool (0,1) | Whether startup allows runtime initialization. Default `1`. Read-only during play. |
+| `r.MetalFX.Runtime.AllowCommandLine` | bool (0,1) | Allow the startup flags to override runtime initialization. Default `0`. Read-only during play. |
+| `r.MetalFX.Enable` | bool (0,1) | Enable or disable upscaling with an initialized MetalFX runtime. Default `0`. |
+| `r.MetalFX.EnableInEditor` | bool (0,1) | Allow MetalFX activation in Play In Editor (PIE). `r.MetalFX.Enable` must also be enabled. |
 | `r.MetalFX.DebugDisplay` | bool (0,1) | Show / Hide MetalFX on-screen debug status. |
 | `r.MetalFX.UpscalerMode` | int | Select the MetalFX upscaler mode. `0:Off`, `1:Spatial (WIP)`, `2:Temporal`. Default: `2`. |
 | `r.MetalFX.Sharpness` | float | RCAS strength applied after MetalFX Temporal or Spatial. `0.0`: disabled, `1.0`: maximum. Default: `0.0`. |
@@ -249,13 +279,24 @@ MetalFX testing can be controlled with the following console variables:
 | `r.MetalFX.MotionVectorScaleY` | float | Vertical scale for the pixel-space motion vectors passed to MetalFX. The normal value is `1`. |
 | `r.MetalFX.Experimental.InputExtentMode` | int | Select Temporal input geometry. `0`: legacy active-content descriptor, `1`: texture-sized descriptor with Dynamic Input content through Metal-cpp. Default: `1`. |
 
-The Temporal or Spatial Core is selected when the MetalFX module starts. Changing `r.MetalFX.UpscalerMode` between Spatial and Temporal after startup does not recreate the Core; restart the application after changing the configured mode.
+Device support selects the Core at startup, with Temporal preferred and Spatial used when only Spatial is available. `r.MetalFX.UpscalerMode` must match the selected Core to activate upscaling. `0` deactivates it.
 
 RCAS uses Unreal Engine's Secondary Spatial Upscaler slot and does not replace
 the selected MetalFX scaler. If another plugin already owns that slot, MetalFX
 continues running without its RCAS pass. This setting uses direct linear
 strength rather than FSR's stop scale; FSR `0.2` stops is approximately `0.87`
 in `r.MetalFX.Sharpness`.
+
+### Utility Commands
+
+| Console input | Use |
+| --- | --- |
+| `r.MetalFX.Runtime.Enabled` | Query the applied startup setting, including a permitted launch override. |
+| `r.MetalFX.Enable` | Query the current upscaling switch. Use `r.MetalFX.Enable 1` or `r.MetalFX.Enable 0` to change it during play. |
+| `r.MetalFX.DebugDisplay 1` | Show the on-screen status and render resolutions in a non-Shipping build. Use `0` to hide it. |
+| `DumpCVars r.MetalFX. -showhelp` | Use Unreal's non-Shipping console utility to list MetalFX variables, values, sources, and help. Add `-csv` to save the list to the project logs directory. |
+
+An enabled switch allows MetalFX to run on eligible views. Use the on-screen status to confirm that the current view is using the scaler.
 
 ### Quality Modes
 
@@ -516,6 +557,30 @@ MetalFX/Source/Thirdparty/EngineEditScript.sh
 
 ---
 
+## 초기화와 활성화
+
+`MetalFXShaders`는 `PostConfigInit`에서 렌더링과 쿠킹에 필요한 전역 셰이더를 등록합니다. `MetalFX`는 `PostEngineInit`에서 활성 Metal RHI와 시작 설정을 확인합니다. 초기화가 허용되고 기기가 지원되면 Core와 View Extension을 준비합니다. 모듈 로딩 단계는 [NVIDIA DLSS Unreal Engine 플러그인](https://developer.nvidia.com/rtx/dlss)을 따릅니다.
+
+런타임은 기본적으로 초기화됩니다. 초기화를 건너뛰려면 `Config/DefaultEngine.ini`에 아래 설정을 추가하고 재시작합니다. 쿠킹에는 셰이더 모듈이 계속 사용됩니다.
+
+```ini
+[ConsoleVariables]
+r.MetalFX.Runtime.Enabled=0
+```
+
+같은 `[ConsoleVariables]` 섹션에서 `r.MetalFX.Runtime.AllowCommandLine=1`을 설정하면 Metal RHI에서 다음 실행 인자를 사용할 수 있습니다.
+
+| 실행 인자 | 시작 시 동작 |
+| --- | --- |
+| `-metalfxenable` | 이번 실행에서 런타임 초기화를 허용합니다. |
+| `-metalfxdisable` | 이번 실행에서 런타임 초기화를 건너뜁니다. |
+
+`r.MetalFX.Enable`의 기본값은 `0`입니다. 런타임이 준비된 상태에서 `1`로 설정하면 업스케일링이 활성화됩니다. 실제 GPU Scaler는 활성화 조건을 충족한 뷰가 처음 사용할 때 생성됩니다.
+
+업그레이드할 때는 INI 파일과 콘솔 스크립트의 `r.MetalFX.Enabled`를 `r.MetalFX.Enable`로 바꿉니다. 시작 시 초기화가 기존 `r.MetalFX.Init`, `r.MetalFX.Initialize`, `r.MetalFX.InitializeOnStartup`, `-MetalFXInitializeOnStartup`을 대체합니다.
+
+C++에서는 `PostEngineInit` 로딩 단계 이후 `FMetalFXModule::Get().IsMetalFXSupported()`로 지원 여부를 확인할 수 있습니다.
+
 ## 콘솔 변수
 
 MetalFX 테스트는 다음 콘솔 변수들을 통해 제어할 수 있습니다.
@@ -525,8 +590,10 @@ MetalFX 테스트는 다음 콘솔 변수들을 통해 제어할 수 있습니�
 
 | Command | Parameters | Description |
 | --- | --- | --- |
-| `r.MetalFX.Enabled` | bool (0,1) | Enable / Disable MetalFX. |
-| `r.MetalFX.EnableInEditor` | bool (0,1) | PIE 환경에서 MetalFX 활성화를 허용합니다. `r.MetalFX.Enabled`도 함께 켜야 합니다. |
+| `r.MetalFX.Runtime.Enabled` | bool (0,1) | 시작 시 MetalFX 런타임 초기화를 허용할지 지정합니다. 기본값 `1`. 실행 중 읽기 전용입니다. |
+| `r.MetalFX.Runtime.AllowCommandLine` | bool (0,1) | 실행 인자로 런타임 초기화 설정을 덮어쓸 수 있게 합니다. 기본값 `0`. 실행 중 읽기 전용입니다. |
+| `r.MetalFX.Enable` | bool (0,1) | 초기화된 MetalFX 런타임에서 업스케일링을 켜거나 끕니다. 기본값 `0`. |
+| `r.MetalFX.EnableInEditor` | bool (0,1) | PIE 환경에서 MetalFX 활성화를 허용합니다. `r.MetalFX.Enable`도 함께 켜야 합니다. |
 | `r.MetalFX.DebugDisplay` | bool (0,1) | MetalFX 화면 디버그 상태 표시를 켜거나 끕니다. |
 | `r.MetalFX.UpscalerMode` | int | MetalFX 업스케일러 모드를 선택합니다. `0:Off`, `1:Spatial (WIP)`, `2:Temporal`. 기본값: `2`. |
 | `r.MetalFX.Sharpness` | float | MetalFX Temporal 또는 Spatial 처리 후 적용되는 RCAS 강도입니다. `0.0`: 비활성화, `1.0`: 최대. 기본값: `0.0`. |
@@ -538,13 +605,24 @@ MetalFX 테스트는 다음 콘솔 변수들을 통해 제어할 수 있습니�
 | `r.MetalFX.MotionVectorScaleY` | float | MetalFX에 전달되는 픽셀 단위 Motion Vector의 세로 배율입니다. 일반 값은 `1`입니다. |
 | `r.MetalFX.Experimental.InputExtentMode` | int | Temporal 입력 Geometry를 선택합니다. `0`: 기존 활성 콘텐츠 크기 디스크립터, `1`: Metal-cpp Dynamic Input 콘텐츠를 사용하는 텍스처 크기 디스크립터. 기본값: `1`. |
 
-Temporal 또는 Spatial Core는 MetalFX 모듈 시작 시 선택됩니다. 시작 이후 `r.MetalFX.UpscalerMode`를 Spatial과 Temporal 사이에서 변경해도 Core가 다시 생성되지 않으므로, 설정된 모드를 변경한 뒤에는 애플리케이션을 재시작해야 합니다.
+시작 시 기기 지원 여부에 따라 Core가 선택됩니다. Temporal을 우선하며, Spatial만 지원하면 Spatial을 선택합니다. 업스케일링을 활성화하려면 `r.MetalFX.UpscalerMode`가 선택된 Core와 일치해야 합니다. `0`은 업스케일링을 끕니다.
 
 RCAS는 Unreal Engine의 Secondary Spatial Upscaler 슬롯을 사용하며 선택된
 MetalFX 스케일러를 대체하지 않습니다. 다른 플러그인이 해당 슬롯을 이미
 사용 중이면 MetalFX는 RCAS 패스 없이 계속 동작합니다. 이 설정은 FSR의
 stop 단위가 아닌 선형 강도를 사용하므로 FSR의 `0.2` stop은
 `r.MetalFX.Sharpness` 약 `0.87`에 해당합니다.
+
+### 유틸리티 명령어
+
+| 콘솔 입력 | 용도 |
+| --- | --- |
+| `r.MetalFX.Runtime.Enabled` | 허용된 실행 인자의 재정의를 포함해 적용된 시작 설정을 조회합니다. |
+| `r.MetalFX.Enable` | 현재 업스케일링 토글 값을 조회합니다. 실행 중 `r.MetalFX.Enable 1`로 켜고 `r.MetalFX.Enable 0`으로 끕니다. |
+| `r.MetalFX.DebugDisplay 1` | Shipping 이외의 빌드에서 화면에 MetalFX 상태와 렌더 해상도를 표시합니다. `0`으로 숨깁니다. |
+| `DumpCVars r.MetalFX. -showhelp` | Shipping 이외의 빌드에서 Unreal 유틸리티로 MetalFX 변수의 현재 값, 설정 출처, 도움말을 확인합니다. `-csv`를 추가하면 프로젝트 로그 디렉터리에 저장합니다. |
+
+토글을 켜면 조건을 충족한 뷰에서 MetalFX가 동작합니다. 현재 뷰에 실제로 스케일러가 적용됐는지는 화면 상태 표시에서 확인할 수 있습니다.
 
 ### 품질 모드
 

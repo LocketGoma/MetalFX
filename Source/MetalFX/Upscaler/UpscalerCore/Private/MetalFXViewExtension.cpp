@@ -427,7 +427,6 @@ bool FMetalFXViewExtension::IsActiveThisFrame_Internal(const FSceneViewExtension
 		return false;
 	}
 
-	//에디터인 경우 추가 체크
 	// Editor builds only allow MetalFX during PIE.
 	if (GIsEditor)
 	{
@@ -436,15 +435,14 @@ bool FMetalFXViewExtension::IsActiveThisFrame_Internal(const FSceneViewExtension
 		{
 			return false;
 		}
-
-#if !UE_BUILD_SHIPPING
-		if (CVarMetalFXDebugDisplay.GetValueOnGameThread())
-		{
-			return true;
-		}
-#endif
-		return CVarEnableMetalFXInEditor.GetValueOnGameThread();
 	}
 
-	return true;
+#if !UE_BUILD_SHIPPING
+	if (CVarMetalFXDebugDisplay.GetValueOnGameThread())
+	{
+		return true;
+	}
+#endif
+
+	return FMetalFXModule::Get().GetEligibleUpscalerType() != EMetalFXUpscalerType::None;
 }

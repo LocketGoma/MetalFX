@@ -29,9 +29,9 @@ static void HandleAutoScalingChanged(IConsoleVariable*)
 
 //-----------------------Console variables-----------------------
 TAutoConsoleVariable<bool> CVarEnableMetalFX(
-	TEXT("r.MetalFX.Enabled"),
+	TEXT("r.MetalFX.Enable"),
 	false,
-	TEXT("Enable MetalFX upscaling. The first enable attempt initializes MetalFX if needed."),
+	TEXT("Enable MetalFX upscaling on supported devices."),
 	FConsoleVariableDelegate::CreateStatic(&HandleEnabledChanged),
 	ECVF_RenderThreadSafe);
 
@@ -108,7 +108,6 @@ UMetalFXSettings::UMetalFXSettings(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 	bEnabled = false;
-	bInitializeOnStartup = false;
 	bEnableInEditor = false;
 	bDebugDisplay = true;
 	UpscalerMode = EMetalFXUpscalerType::Temporal;
