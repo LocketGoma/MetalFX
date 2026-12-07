@@ -15,11 +15,13 @@
 #include "RenderingThread.h"
 #include "ShaderCore.h"
 
-IMPLEMENT_MODULE(FMetalFXModule, MetalFX)
+#if PLATFORM_MAC && !UE_BUILD_SHIPPING
+#include "Containers/Ticker.h"
+#include "HAL/PlatformTime.h"
+#include "SceneUtils.h"
+#endif
 
 DEFINE_LOG_CATEGORY(LogMetalFX);
-
-FMetalFXModule::~FMetalFXModule() = default;
 
 #if METALFX_PLUGIN_ENABLED
 static TAutoConsoleVariable<bool> CVarMetalFXInitializeOnStartup(
@@ -52,6 +54,217 @@ static void SetFloatCVarWithCurrentPriorityIfChanged(IConsoleVariable* CVar, flo
 		CVar->SetWithCurrentPriority(Value);
 	}
 }
+
+#if PLATFORM_MAC && !UE_BUILD_SHIPPING
+static constexpr TCHAR MetalFXToggleTestHelp[] =
+	TEXT("<Mode> <IntervalSeconds> <RepeatCount>  (모드 / 반복 시간(초) / 반복 횟수)\n")
+	TEXT("Mode is a MetalFX QualityMode (0-5). Off uses the preset percentage directly. On enables MetalFX from a 100% base.\n")
+	TEXT("IntervalSeconds is the time per phase. RepeatCount counts Off/On pairs.\n")
+	TEXT("Off uses TAA at the input resolution, with nearest filtering for display. TSR, TAA upsampling and sharpening are disabled.\n")
+	TEXT("Example: MetalFX.ToggleTest 3 5 4 alternates Off and MetalFX On at 50%.\n")
+	TEXT("MetalFX.ToggleTest Stop restores the settings from before the test.");
+
+class FMetalFXToggleTest
+{
+public:
+	FMetalFXToggleTest()
+		: Command(TEXT("MetalFX.ToggleTest"), MetalFXToggleTestHelp,
+			FConsoleCommandWithArgsAndOutputDeviceDelegate::CreateRaw(this, &FMetalFXToggleTest::Execute))
+	{
+	}
+
+	~FMetalFXToggleTest()
+	{
+		Stop();
+	}
+
+private:
+	struct FConsoleOverride
+	{
+		void Capture(const TCHAR* Name)
+		{
+			Variable = IConsoleManager::Get().FindConsoleVariable(Name);
+			OriginalValue = Variable ? Variable->GetFloat() : 0.0f;
+		}
+
+		void Apply(float Value) const
+		{
+			SetFloatCVarWithCurrentPriorityIfChanged(Variable, Value);
+		}
+
+		void Restore() const
+		{
+			Apply(OriginalValue);
+		}
+
+		IConsoleVariable* Variable = nullptr;
+		float OriginalValue = 0.0f;
+	};
+
+	void Execute(const TArray<FString>& Args, FOutputDevice& Output)
+	{
+		check(IsInGameThread());
+		if (Args.Num() == 1 && Args[0].Equals(TEXT("Stop"), ESearchCase::IgnoreCase))
+		{
+			Stop();
+			Output.Log(TEXT("MetalFX.ToggleTest stopped."));
+			return;
+		}
+		if (Args.Num() != 3)
+		{
+			Output.Log(MetalFXToggleTestHelp);
+			return;
+		}
+
+		TCHAR* ModeEnd = nullptr;
+		const int64 Mode = FCString::Strtoi64(*Args[0], &ModeEnd, 10);
+		const double Interval = FCString::Atod(*Args[1]);
+		TCHAR* CountEnd = nullptr;
+		const int64 RepeatCount = FCString::Strtoi64(*Args[2], &CountEnd, 10);
+		if (Args[0].IsEmpty() || *ModeEnd != 0 || Mode < 0 || Mode >= static_cast<int64>(EMetalFXQualityMode::Min) ||
+			!Args[1].IsNumeric() || !FMath::IsFinite(Interval) || Interval <= 0 ||
+			Args[2].IsEmpty() || *CountEnd != 0 || RepeatCount < 1 || RepeatCount > MAX_int32)
+		{
+			Output.Log(MetalFXToggleTestHelp);
+			return;
+		}
+
+		const auto UpscalerType = static_cast<EMetalFXUpscalerType>(CVarMetalFXUpscalerMode.GetValueOnGameThread());
+		if (UpscalerType != EMetalFXUpscalerType::Temporal && UpscalerType != EMetalFXUpscalerType::Spatial)
+		{
+			Output.Log(TEXT("MetalFX.ToggleTest requires the Temporal or Spatial MetalFX upscaler mode."));
+			return;
+		}
+
+		Stop();
+		bUseTemporalUpscaler = UpscalerType == EMetalFXUpscalerType::Temporal;
+		bPreviousEnabled = CVarEnableMetalFX.GetValueOnGameThread();
+		PreviousQualityMode = CVarMetalFXQualityMode.GetValueOnGameThread();
+		bPreviousAutoScaling = CVarMetalFXAutoScalingFromEngine.GetValueOnGameThread();
+
+		// Disabling MetalFX releases its Screen Percentage override before we capture the baseline.
+		SetBoolCVarWithCurrentPriorityIfChanged(CVarEnableMetalFX.AsVariable(), false);
+		AntiAliasing.Capture(TEXT("r.AntiAliasingMethod"));
+		TemporalUpsampling.Capture(TEXT("r.TemporalAA.Upsampling"));
+		PrimaryScreenPercentage.Capture(TEXT("r.ScreenPercentage"));
+		SecondaryScreenPercentage.Capture(TEXT("r.SecondaryScreenPercentage.GameViewport"));
+		DynamicResolution.Capture(TEXT("r.DynamicRes.OperationMode"));
+		TonemapperSharpen.Capture(TEXT("r.Tonemapper.Sharpen"));
+		SpatialUpscaleQuality.Capture(TEXT("r.Upscale.Quality"));
+		if (GIsEditor)
+		{
+			bPreviousEnableInEditor = CVarEnableMetalFXInEditor.GetValueOnGameThread();
+			SetBoolCVarWithCurrentPriorityIfChanged(CVarEnableMetalFXInEditor.AsVariable(), true);
+		}
+
+		TestScreenPercentage = ConvertMetalFXQualityModeToScreenPercentage(static_cast<int32>(Mode));
+		DynamicResolution.Apply(0.0f);
+		SecondaryScreenPercentage.Apply(100.0f);
+		SetBoolCVarWithCurrentPriorityIfChanged(CVarMetalFXAutoScalingFromEngine.AsVariable(), false);
+		SetIntCVarWithCurrentPriorityIfChanged(CVarMetalFXQualityMode.AsVariable(), static_cast<int32>(Mode));
+		ApplyPhase(false);
+
+		RemainingPhases = RepeatCount * 2;
+		NextSwitchTime = FPlatformTime::Seconds() + Interval;
+		Ticker = FTSTicker::GetCoreTicker().AddTicker(TEXT("MetalFX.ToggleTest"), 0, [this, Interval](float)
+		{
+			if (FPlatformTime::Seconds() < NextSwitchTime)
+			{
+				return true;
+			}
+			if (--RemainingPhases == 0)
+			{
+				Ticker.Reset();
+				RestoreSettings();
+				UE_LOG(LogMetalFX, Display, TEXT("MetalFX.ToggleTest complete. Restored previous settings."));
+				return false;
+			}
+
+			const bool bEnabled = RemainingPhases % 2 != 0;
+			ApplyPhase(bEnabled);
+			NextSwitchTime = FPlatformTime::Seconds() + Interval;
+			UE_LOG(LogMetalFX, Display, TEXT("MetalFX.ToggleTest %s."), bEnabled ? TEXT("On") : TEXT("Off"));
+			return true;
+		});
+		Output.Logf(TEXT("MetalFX.ToggleTest Off. Mode %d, %.1f%% screen percentage, %.3g seconds per phase, %d pairs."),
+			static_cast<int32>(Mode), TestScreenPercentage, Interval, static_cast<int32>(RepeatCount));
+	}
+
+	void ApplyPhase(bool bEnableMetalFX)
+	{
+		if (bEnableMetalFX)
+		{
+			TonemapperSharpen.Restore();
+			SpatialUpscaleQuality.Restore();
+			AntiAliasing.Apply(bUseTemporalUpscaler ? AAM_TemporalAA : AAM_None);
+			TemporalUpsampling.Apply(bUseTemporalUpscaler ? 1.0f : 0.0f);
+			// Let MetalFX apply the preset from a full base instead of inheriting the Off percentage.
+			PrimaryScreenPercentage.Apply(100.0f);
+			SetBoolCVarWithCurrentPriorityIfChanged(CVarEnableMetalFX.AsVariable(), true);
+		}
+		else
+		{
+			SetBoolCVarWithCurrentPriorityIfChanged(CVarEnableMetalFX.AsVariable(), false);
+			PrimaryScreenPercentage.Apply(TestScreenPercentage);
+			AntiAliasing.Apply(AAM_TemporalAA);
+			TemporalUpsampling.Apply(0.0f);
+			TonemapperSharpen.Apply(0.0f);
+			SpatialUpscaleQuality.Apply(0.0f);
+		}
+	}
+
+	void Stop()
+	{
+		if (Ticker.IsValid())
+		{
+			FTSTicker::RemoveTicker(Ticker);
+			Ticker.Reset();
+			RestoreSettings();
+		}
+	}
+
+	void RestoreSettings()
+	{
+		SetBoolCVarWithCurrentPriorityIfChanged(CVarEnableMetalFX.AsVariable(), false);
+		AntiAliasing.Restore();
+		TemporalUpsampling.Restore();
+		PrimaryScreenPercentage.Restore();
+		SecondaryScreenPercentage.Restore();
+		DynamicResolution.Restore();
+		TonemapperSharpen.Restore();
+		SpatialUpscaleQuality.Restore();
+		SetBoolCVarWithCurrentPriorityIfChanged(CVarMetalFXAutoScalingFromEngine.AsVariable(), bPreviousAutoScaling);
+		SetIntCVarWithCurrentPriorityIfChanged(CVarMetalFXQualityMode.AsVariable(), PreviousQualityMode);
+		if (GIsEditor)
+		{
+			SetBoolCVarWithCurrentPriorityIfChanged(CVarEnableMetalFXInEditor.AsVariable(), bPreviousEnableInEditor);
+		}
+		SetBoolCVarWithCurrentPriorityIfChanged(CVarEnableMetalFX.AsVariable(), bPreviousEnabled);
+	}
+
+	FAutoConsoleCommandWithArgsAndOutputDevice Command;
+	FTSTicker::FDelegateHandle Ticker;
+	FConsoleOverride AntiAliasing;
+	FConsoleOverride TemporalUpsampling;
+	FConsoleOverride PrimaryScreenPercentage;
+	FConsoleOverride SecondaryScreenPercentage;
+	FConsoleOverride DynamicResolution;
+	FConsoleOverride TonemapperSharpen;
+	FConsoleOverride SpatialUpscaleQuality;
+	bool bUseTemporalUpscaler = false;
+	bool bPreviousEnabled = false;
+	bool bPreviousEnableInEditor = false;
+	bool bPreviousAutoScaling = false;
+	int32 PreviousQualityMode = 0;
+	float TestScreenPercentage = 100.0f;
+	int64 RemainingPhases = 0;
+	double NextSwitchTime = 0;
+};
+#endif
+
+IMPLEMENT_MODULE(FMetalFXModule, MetalFX)
+
+FMetalFXModule::~FMetalFXModule() = default;
 
 static void ApplyMetalFXSettingsToCVars(const UMetalFXSettings& Settings)
 {
@@ -158,6 +371,9 @@ void FMetalFXModule::StartupModule()
 
 void FMetalFXModule::ShutdownModule()
 {
+#if PLATFORM_MAC && !UE_BUILD_SHIPPING
+	ToggleTest.Reset();
+#endif
 	// Finalize Screen Percentage ownership. Production restores the activation
 	// snapshot, while METALFX_DEBUG preserves the current test value.
 	RestoreMetalFXScreenPercentage();
@@ -317,6 +533,9 @@ void FMetalFXModule::HandlePostRHIInitialized()
 	{
 		UE_LOG(LogMetalFX, Log, TEXT("MetalFX runtime initialization deferred until r.MetalFX.Init 1 or r.MetalFX.Enabled 1."));
 	}
+#if PLATFORM_MAC && !UE_BUILD_SHIPPING
+	ToggleTest = MakeUnique<FMetalFXToggleTest>();
+#endif
 #endif
 }
 

@@ -11,6 +11,7 @@ class FMetalFXViewExtension;
 class FMetalFXUpscalerCore;
 class FMetalFXSpatialUpscalerCore;
 class FMetalFXTemporalUpscalerCore;
+class FMetalFXToggleTest;
 class FOutputDevice;
 struct IConsoleCommand;
 
@@ -59,6 +60,9 @@ private:
 	FDelegateHandle OnMetalFXUpscalerModeChanged;
 	FDelegateHandle OnMetalFXEnableInEditorChanged;
 	IConsoleCommand* InitializeConsoleCommands[2] = {};
+#if PLATFORM_MAC && !UE_BUILD_SHIPPING
+	TUniquePtr<FMetalFXToggleTest> ToggleTest;
+#endif
 	bool bRuntimeInitializationAttempted = false;
 	EMetalFXUpscalerType EligibleUpscalerType = EMetalFXUpscalerType::None;
 
